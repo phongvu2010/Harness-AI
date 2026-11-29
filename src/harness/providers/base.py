@@ -47,7 +47,9 @@ class ProviderRegistry:
             return
         cls._builtins_loaded = True
         import harness.providers.gemini  # noqa: F401
+        import harness.providers.litellm  # noqa: F401
         import harness.providers.mock  # noqa: F401
+        import harness.providers.openai  # noqa: F401
 
     @classmethod
     def register(cls, name: str, factory: ProviderFactory) -> None:

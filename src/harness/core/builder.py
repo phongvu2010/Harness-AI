@@ -40,28 +40,50 @@ class HarnessBuilder:
         memory: MemoryStore | None,
         hooks: HookManager | None,
         base_system_prompt: str,
+        include_default_reflector: bool = True,
     ) -> tuple[AgentLoop, dict[str, Any]]:
         llm_cfg = ModelConfig(**(self.config.get("llm") or {}))
         limits = HarnessLimits(**(self.config.get("limits") or {}))
         mem_cfg = self.config.get("memory") or {}
         obs_cfg = self.config.get("observability") or {}
 
-        resolved_provider = provider or ProviderRegistry.create(llm_cfg.provider, llm_cfg)
+        resolved_provider = provider or ProviderRegistry.create(
+            llm_cfg.provider, llm_cfg
+        )
         registry = tool_registry or ToolRegistry()
 
         rules: list[str] = []
-        skill_summaries: list[tuple[str, str]] = []
+        skills_map: dict[str, Any] = {}
         mcp_servers: dict[str, Any] = dict(self.config.get("mcp_servers") or {})
 
-        agents_dir = self.config.get("agents_dir")
-        if agents_dir and Path(agents_dir).exists():
-            loader = AgentsDirLoader(Path(agents_dir))
+        raw_agents_dir = self.config.get("agents_dir")
+        candidate_dirs: list[Path] = []
+        if isinstance(raw_agents_dir, (list, tuple)):
+            candidate_dirs = [Path(p) for p in raw_agents_dir if p]
+        elif raw_agents_dir:
+            primary = Path(raw_agents_dir)
+            if primary.exists():
+                candidate_dirs = [primary]
+            elif str(raw_agents_dir) == ".agent" and Path(".agents").exists():
+                candidate_dirs = [Path(".agents")]
+            elif str(raw_agents_dir) == ".agents" and Path(".agent").exists():
+                candidate_dirs = [Path(".agent")]
+
+        for agents_path in candidate_dirs:
+            if not agents_path.exists():
+                continue
+            loader = AgentsDirLoader(agents_path)
             bundle = loader.load()
-            rules = bundle.always_on_rules
-            skill_summaries = bundle.skill_summaries
-            if bundle.skills:
-                registry.register(loader.make_read_skill_tool(bundle.skills))
+            rules.extend(bundle.always_on_rules)
+            skills_map.update(bundle.skills)
             mcp_servers.update(bundle.mcp_servers)
+
+        skill_summaries = [(s.name, s.description) for s in skills_map.values()]
+        if skills_map:
+            registry.register(
+                AgentsDirLoader.make_read_skill_tool(skills_map),
+                allow_overwrite=True,
+            )
 
         offload_raw = mem_cfg.get("offload_dir")
         context_manager = ContextManager(
@@ -86,7 +108,16 @@ class HarnessBuilder:
             resolved_memory = JSONFileMemoryStore(Path(mem_cfg["persist_dir"]))
         else:
             resolved_memory = InMemoryStore()
-        resolved_hooks = hooks or HookManager([ReflectorHook(resolved_memory)])
+        if hooks is None:
+            resolved_hooks = HookManager(
+                [ReflectorHook(resolved_memory)] if include_default_reflector else []
+            )
+        elif include_default_reflector and not any(
+            isinstance(h, ReflectorHook) for h in hooks.hooks
+        ):
+            resolved_hooks = HookManager([*hooks.hooks, ReflectorHook(resolved_memory)])
+        else:
+            resolved_hooks = hooks
 
         agent = AgentLoop(
             provider=resolved_provider,
@@ -107,6 +138,7 @@ class HarnessBuilder:
         memory: MemoryStore | None = None,
         hooks: HookManager | None = None,
         base_system_prompt: str = "",
+        include_default_reflector: bool = True,
     ) -> AgentLoop:
         """Build a synchronous AgentLoop (does not connect MCP servers)."""
         agent, _ = self._prepare_components(
@@ -115,6 +147,7 @@ class HarnessBuilder:
             memory=memory,
             hooks=hooks,
             base_system_prompt=base_system_prompt,
+            include_default_reflector=include_default_reflector,
         )
         return agent
 
@@ -126,6 +159,7 @@ class HarnessBuilder:
         hooks: HookManager | None = None,
         base_system_prompt: str = "",
         mcp_session_factory: TransportFactory | None = None,
+        include_default_reflector: bool = True,
     ) -> AgentLoop:
         """Build an AgentLoop and open persistent MCP sessions if configured.
 
@@ -138,6 +172,7 @@ class HarnessBuilder:
             memory=memory,
             hooks=hooks,
             base_system_prompt=base_system_prompt,
+            include_default_reflector=include_default_reflector,
         )
         if mcp_servers:
             bridge = MCPBridge(

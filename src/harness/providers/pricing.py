@@ -21,6 +21,10 @@ _PRICING_TABLE: dict[str, ModelPricing] = {
     "gemini-2.0-flash": ModelPricing(input_per_1m=0.10, output_per_1m=0.40),
     "gemini-1.5-pro": ModelPricing(input_per_1m=1.25, output_per_1m=5.00),
     "gemini-1.5-flash": ModelPricing(input_per_1m=0.075, output_per_1m=0.30),
+    "gpt-4.1-mini": ModelPricing(input_per_1m=0.40, output_per_1m=1.60),
+    "gpt-4.1": ModelPricing(input_per_1m=2.00, output_per_1m=8.00),
+    "gpt-4o-mini": ModelPricing(input_per_1m=0.15, output_per_1m=0.60),
+    "gpt-4o": ModelPricing(input_per_1m=2.50, output_per_1m=10.00),
 }
 
 
@@ -34,16 +38,13 @@ def register_model_pricing(
     )
 
 
-def estimate_cost_usd(
-    model: str, input_tokens: int, output_tokens: int
-) -> float:
+def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
     """Estimate USD cost for a model call using longest-prefix matching."""
     normalized = model.lower()
     for prefix in sorted(_PRICING_TABLE, key=len, reverse=True):
         if normalized.startswith(prefix):
             pricing = _PRICING_TABLE[prefix]
-            return (
-                (input_tokens / 1_000_000) * pricing.input_per_1m
-                + (output_tokens / 1_000_000) * pricing.output_per_1m
-            )
+            return (input_tokens / 1_000_000) * pricing.input_per_1m + (
+                output_tokens / 1_000_000
+            ) * pricing.output_per_1m
     return 0.0

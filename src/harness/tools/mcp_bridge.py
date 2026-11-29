@@ -33,10 +33,10 @@ class MCPSession(Protocol):
 TransportFactory = Callable[[AsyncExitStack, str, dict[str, Any]], Any]
 
 
-async def _default_stdio_session_factory(
+async def _default_session_factory(
     stack: AsyncExitStack, server_name: str, cfg: dict[str, Any]
 ) -> MCPSession:
-    """Open a persistent stdio MCP ClientSession inside the given AsyncExitStack."""
+    """Open a persistent MCP ClientSession (stdio, sse, or streamable-http)."""
     try:
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
@@ -46,16 +46,48 @@ async def _default_stdio_session_factory(
             "Install with: pip install 'harness-ai[mcp]'"
         ) from exc
 
-    command = cfg.get("command")
-    if not command:
-        raise ValueError(f"MCP server '{server_name}' is missing 'command'.")
+    transport = str(
+        cfg.get("transport")
+        or ("sse" if cfg.get("url") and not cfg.get("command") else "stdio")
+    ).lower()
 
-    params = StdioServerParameters(
-        command=command,
-        args=cfg.get("args", []),
-        env=cfg.get("env"),
-    )
-    read, write = await stack.enter_async_context(stdio_client(params))
+    if transport == "stdio":
+        command = cfg.get("command")
+        if not command:
+            raise ValueError(f"MCP server '{server_name}' is missing 'command'.")
+        params = StdioServerParameters(
+            command=command,
+            args=cfg.get("args", []),
+            env=cfg.get("env"),
+        )
+        read, write = await stack.enter_async_context(stdio_client(params))
+    elif transport == "sse":
+        from mcp.client.sse import sse_client
+
+        url = cfg.get("url")
+        if not url:
+            raise ValueError(
+                f"MCP server '{server_name}' with sse transport is missing 'url'."
+            )
+        read, write = await stack.enter_async_context(
+            sse_client(url=url, headers=cfg.get("headers"))
+        )
+    elif transport in {"streamable-http", "http"}:
+        from mcp.client.streamable_http import streamablehttp_client
+
+        url = cfg.get("url")
+        if not url:
+            raise ValueError(
+                f"MCP server '{server_name}' with {transport} transport is missing 'url'."
+            )
+        read, write, _ = await stack.enter_async_context(
+            streamablehttp_client(url=url, headers=cfg.get("headers"))
+        )
+    else:
+        raise ValueError(
+            f"Unsupported MCP transport '{transport}' for server '{server_name}'."
+        )
+
     session = await stack.enter_async_context(ClientSession(read, write))
     await session.initialize()
     return session
@@ -70,7 +102,7 @@ class MCPBridge:
         session_factory: TransportFactory | None = None,
     ) -> None:
         self.servers_config = servers_config or {}
-        self._session_factory = session_factory or _default_stdio_session_factory
+        self._session_factory = session_factory or _default_session_factory
         self._exit_stack: AsyncExitStack | None = None
         self._sessions: dict[str, MCPSession] = {}
 
@@ -93,9 +125,13 @@ class MCPBridge:
         stack = AsyncExitStack()
         try:
             for server_name, cfg in self.servers_config.items():
-                if not cfg.get("command") and self._session_factory is _default_stdio_session_factory:
+                if (
+                    not cfg.get("command")
+                    and not cfg.get("url")
+                    and self._session_factory is _default_session_factory
+                ):
                     logger.warning(
-                        "Skipping MCP server '%s': default stdio transport requires 'command'.",
+                        "Skipping MCP server '%s': requires 'command' (stdio) or 'url' (sse/http).",
                         server_name,
                     )
                     continue
@@ -128,12 +164,21 @@ class MCPBridge:
 
         registered_count = 0
         for server_name, session in self._sessions.items():
+            server_cfg = self.servers_config.get(server_name, {})
+            default_approval = bool(server_cfg.get("requires_approval", False))
+            approval_tools = set(server_cfg.get("approval_tools") or [])
+
             listed = await session.list_tools()
             for mcp_tool in listed.tools:
+                prefixed_name = f"{server_name}__{mcp_tool.name}"
+                needs_approval = default_approval or (
+                    mcp_tool.name in approval_tools or prefixed_name in approval_tools
+                )
                 wrapped = self.wrap_session_tool(
                     server_name=server_name,
                     session=session,
                     mcp_tool=mcp_tool,
+                    requires_approval=needs_approval,
                 )
                 registry.register(wrapped)
                 registered_count += 1
@@ -141,7 +186,10 @@ class MCPBridge:
 
     @staticmethod
     def wrap_session_tool(
-        server_name: str, session: MCPSession, mcp_tool: Any
+        server_name: str,
+        session: MCPSession,
+        mcp_tool: Any,
+        requires_approval: bool = False,
     ) -> RegisteredTool:
         tool_name = f"{server_name}__{mcp_tool.name}"
 
@@ -161,7 +209,7 @@ class MCPBridge:
             or f"MCP tool {mcp_tool.name}",
             parameters_schema=getattr(mcp_tool, "inputSchema", None)
             or {"type": "object", "properties": {}},
-            requires_approval=False,
+            requires_approval=requires_approval,
         )
         return RegisteredTool(
             spec=spec,

@@ -64,7 +64,9 @@ class _FakeSession:
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> _FakeCallResult:
         self.calls.append((name, arguments))
-        return _FakeCallResult(content=[_FakeTextContent(text=f"pong:{arguments.get('msg')}")])
+        return _FakeCallResult(
+            content=[_FakeTextContent(text=f"pong:{arguments.get('msg')}")]
+        )
 
 
 async def test_mcp_bridge_reuses_persistent_session_and_closes() -> None:
@@ -182,3 +184,35 @@ async def test_mcp_bridge_propagates_is_error() -> None:
     )
     assert res.is_error is True
     assert "permission denied" in res.output
+
+
+async def test_mcp_bridge_respects_requires_approval_and_approval_tools() -> None:
+    @asynccontextmanager
+    async def _fake_transport():
+        sess = _FakeSession()
+        yield sess
+
+    async def _factory(
+        stack: AsyncExitStack, server_name: str, cfg: dict[str, Any]
+    ) -> _FakeSession:
+        sess = await stack.enter_async_context(_fake_transport())
+        await sess.initialize()
+        return sess
+
+    bridge_server_level = MCPBridge(
+        servers_config={"db": {"command": "echo", "requires_approval": True}},
+        session_factory=_factory,
+    )
+    reg1 = ToolRegistry()
+    await bridge_server_level.register_into(reg1)
+    assert reg1.requires_approval("db__ping") is True
+    await bridge_server_level.close()
+
+    bridge_tool_level = MCPBridge(
+        servers_config={"db": {"command": "echo", "approval_tools": ["ping"]}},
+        session_factory=_factory,
+    )
+    reg2 = ToolRegistry()
+    await bridge_tool_level.register_into(reg2)
+    assert reg2.requires_approval("db__ping") is True
+    await bridge_tool_level.close()

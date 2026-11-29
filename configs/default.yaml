@@ -6,14 +6,17 @@ llm:
   provider_options: {}
 
 limits:
-  max_steps: 15
-  max_tokens: 100000
-  max_cost_usd: 1.0
+  max_steps: 15 # Per-turn step limit
+  max_tokens: 100000 # Session-cumulative token budget
+  max_cost_usd: 1.0 # Session-cumulative USD budget
+  max_turn_tokens: null # Optional per-turn token cap
+  max_turn_cost_usd: null # Optional per-turn USD cap
   timeout_seconds: 120
   turn_timeout_seconds: 300
   max_repeated_tool_calls: 3
   max_retries: 2
   retry_backoff_seconds: 0.5
+  max_repair_attempts: 2
 
 memory:
   short_term_window: 20
@@ -25,4 +28,4 @@ observability:
   trace_dir: "traces"
   enable_tracing: true
 
-agents_dir: ".agent"
+agents_dir: ".agent" # Supports ".agent", ".agents" fallback, or a list of dirs

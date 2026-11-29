@@ -23,24 +23,41 @@ class ReflectorHook(BaseHook):
         self, state: SessionState, tool_result: ToolResult
     ) -> ToolResult:
         if tool_result.is_error:
-            state.metadata[_PENDING_ERR_KEY] = {
-                "tool": tool_result.name,
-                "error": tool_result.output[:300],
-            }
-            return tool_result
-
-        pending = state.metadata.pop(_PENDING_ERR_KEY, None)
-        if pending:
-            candidates = state.metadata.setdefault(_CANDIDATES_KEY, [])
-            candidates.append(
+            pending_list = state.metadata.setdefault(_PENDING_ERR_KEY, [])
+            pending_list.append(
                 {
-                    "context_summary": f"{_last_user_message(state.messages)} (failed on {pending['tool']})",
-                    "lesson": (
-                        f"Avoid error '{pending['error']}'; "
-                        f"recovered using '{tool_result.name}'."
-                    ),
+                    "tool": tool_result.name,
+                    "error": tool_result.output[:300],
+                    "step": state.turn_steps,
                 }
             )
+            return tool_result
+
+        pending_list = state.metadata.get(_PENDING_ERR_KEY, [])
+        if not pending_list:
+            return tool_result
+
+        # Only errors from an earlier step can be recovered by a later tool call;
+        # calls in the same turn_steps belong to the same parallel batch.
+        recoverable = [e for e in pending_list if e["step"] < state.turn_steps]
+        same_step = [e for e in pending_list if e["step"] >= state.turn_steps]
+        if same_step:
+            state.metadata[_PENDING_ERR_KEY] = same_step
+        else:
+            state.metadata.pop(_PENDING_ERR_KEY, None)
+
+        if recoverable:
+            candidates = state.metadata.setdefault(_CANDIDATES_KEY, [])
+            for pending in recoverable:
+                candidates.append(
+                    {
+                        "context_summary": f"{_last_user_message(state.messages)} (failed on {pending['tool']})",
+                        "lesson": (
+                            f"Avoid error '{pending['error']}'; "
+                            f"recovered using '{tool_result.name}'."
+                        ),
+                    }
+                )
         return tool_result
 
     async def after_model_call(
@@ -60,6 +77,10 @@ class ReflectorHook(BaseHook):
                     verified=True,
                 )
             )
+
+    async def on_error(self, state: SessionState, error: Exception) -> None:
+        state.metadata.pop(_PENDING_ERR_KEY, None)
+        state.metadata.pop(_CANDIDATES_KEY, None)
 
 
 def _last_user_message(messages: list[Message]) -> str:

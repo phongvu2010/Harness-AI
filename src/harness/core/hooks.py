@@ -63,6 +63,11 @@ class HookManager:
     def __init__(self, hooks: list[HarnessHook] | None = None) -> None:
         self._hooks: list[HarnessHook] = list(hooks or [])
 
+    @property
+    def hooks(self) -> tuple[HarnessHook, ...]:
+        """Return a snapshot of registered hooks."""
+        return tuple(self._hooks)
+
     def register(self, hook: HarnessHook) -> None:
         self._hooks.append(hook)
 

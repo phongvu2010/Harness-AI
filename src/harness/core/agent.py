@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
@@ -121,7 +121,7 @@ class AgentLoop:
             session.start_new_turn()
 
         repair_attempts = 0
-        max_repair_attempts = 2
+        max_repair_attempts = max(0, self.limits.max_repair_attempts)
 
         try:
             async with asyncio.timeout(self.limits.turn_timeout_seconds):
@@ -146,7 +146,9 @@ class AgentLoop:
                             session.paused = True
                             session.pending_tool_calls = pending[idx:]
                             if self.memory is not None:
-                                await self.memory.save_state(session.session_id, session)
+                                await self.memory.save_state(
+                                    session.session_id, session
+                                )
                             yield AgentEvent(
                                 type="approval_required",
                                 run_id=session.run_id,
@@ -166,20 +168,8 @@ class AgentLoop:
                                 output="Tool execution declined by user.",
                                 is_error=True,
                             )
-                            session.add_message(
-                                Message(
-                                    role=Role.TOOL,
-                                    content=declined.output,
-                                    tool_call_id=tc.id,
-                                    name=tc.name,
-                                )
-                            )
-                            yield AgentEvent(
-                                type="tool_end",
-                                run_id=session.run_id,
-                                step=session.turn_steps,
-                                tool_call=tc,
-                                tool_result=declined,
+                            yield await self._finalize_tool_result(
+                                session, tc, declined
                             )
 
                 if user_input is not None:
@@ -187,7 +177,11 @@ class AgentLoop:
 
                 # Retrieve episodic memory once per turn (outside the tool-call loop)
                 query_text = user_input or next(
-                    (m.content for m in reversed(session.messages) if m.role == Role.USER),
+                    (
+                        m.content
+                        for m in reversed(session.messages)
+                        if m.role == Role.USER
+                    ),
                     "",
                 )
                 episodes = (
@@ -203,7 +197,10 @@ class AgentLoop:
                     session.steps += 1
 
                     await self.context_manager.compact_if_needed(
-                        session, provider=self.provider, config=self.model_config
+                        session,
+                        provider=self.provider,
+                        config=self.model_config,
+                        timeout_seconds=self.limits.timeout_seconds,
                     )
                     messages = self.context_manager.prepare_messages(
                         session, episodes=episodes, response_schema=response_schema
@@ -213,7 +210,9 @@ class AgentLoop:
 
                     effective_config = (
                         self.model_config.model_copy(
-                            update={"response_schema": response_schema.model_json_schema()}
+                            update={
+                                "response_schema": response_schema.model_json_schema()
+                            }
                         )
                         if response_schema is not None
                         else self.model_config
@@ -251,17 +250,31 @@ class AgentLoop:
 
                     if response.tool_calls:
                         batch: list[ToolCall] = []
-                        for idx, tc in enumerate(response.tool_calls):
+                        prepared_calls: list[ToolCall] = []
+                        for tc in response.tool_calls:
+                            tc = await self.hooks.run_before_tool_call(session, tc)
                             self._check_loop(session, tc)
+                            prepared_calls.append(tc)
+
+                        for idx, tc in enumerate(prepared_calls):
                             if self.tool_registry.requires_approval(tc.name):
                                 if batch:
-                                    async for ev in self._execute_tool_batch(session, batch):
+                                    async for ev in self._execute_tool_batch(
+                                        session, batch, run_before_hook=False
+                                    ):
                                         yield ev
                                     batch.clear()
                                 session.paused = True
-                                session.pending_tool_calls = response.tool_calls[idx:]
+                                session.pending_tool_calls = prepared_calls[idx:]
                                 if self.memory is not None:
-                                    await self.memory.save_state(session.session_id, session)
+                                    await self.memory.save_state(
+                                        session.session_id, session
+                                    )
+                                self._trace_event(
+                                    session,
+                                    "approval_required",
+                                    {"tool_call": tc.model_dump(mode="json")},
+                                )
                                 yield AgentEvent(
                                     type="approval_required",
                                     run_id=session.run_id,
@@ -273,7 +286,9 @@ class AgentLoop:
                             batch.append(tc)
 
                         if batch:
-                            async for ev in self._execute_tool_batch(session, batch):
+                            async for ev in self._execute_tool_batch(
+                                session, batch, run_before_hook=False
+                            ):
                                 yield ev
                         continue
 
@@ -312,6 +327,14 @@ class AgentLoop:
                     if self.memory is not None:
                         await self.memory.save_state(session.session_id, session)
 
+                    self._trace_event(
+                        session,
+                        "final_answer",
+                        {
+                            "content": response.content,
+                            "usage": response.usage.model_dump(mode="json"),
+                        },
+                    )
                     yield AgentEvent(
                         type="final_answer",
                         run_id=session.run_id,
@@ -322,19 +345,19 @@ class AgentLoop:
                     )
                     return
 
-        except TimeoutError:
-            exc = HarnessError(
-                f"Turn timed out after {self.limits.turn_timeout_seconds}s."
-            )
-            await self.hooks.run_on_error(session, exc)
-            yield AgentEvent(
-                type="error",
-                run_id=session.run_id,
-                step=session.turn_steps,
-                content=str(exc),
-            )
         except Exception as exc:
+            if isinstance(exc, TimeoutError):
+                exc = HarnessError(
+                    f"Turn timed out after {self.limits.turn_timeout_seconds}s."
+                )
             await self.hooks.run_on_error(session, exc)
+            if self.memory is not None:
+                await self.memory.save_state(session.session_id, session)
+            self._trace_event(
+                session,
+                "error",
+                {"error": str(exc), "error_type": type(exc).__name__},
+            )
             yield AgentEvent(
                 type="error",
                 run_id=session.run_id,
@@ -430,12 +453,30 @@ class AgentLoop:
                 is_error=True,
             )
 
+    def _trace_event(
+        self,
+        session: SessionState,
+        event_type: str,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        if self.tracer is not None:
+            self.tracer.log_event(
+                run_id=session.run_id,
+                event_type=event_type,
+                step=session.turn_steps,
+                payload=payload,
+            )
+
     async def _execute_tool_batch(
-        self, session: SessionState, batch: list[ToolCall]
+        self,
+        session: SessionState,
+        batch: list[ToolCall],
+        run_before_hook: bool = True,
     ) -> AsyncIterator[AgentEvent]:
         prepared: list[ToolCall] = []
         for tc in batch:
-            tc = await self.hooks.run_before_tool_call(session, tc)
+            if run_before_hook:
+                tc = await self.hooks.run_before_tool_call(session, tc)
             prepared.append(tc)
             yield AgentEvent(
                 type="tool_start",
@@ -460,27 +501,41 @@ class AgentLoop:
                 output=self.context_manager.offload_tool_output(tc.id, result.output),
                 is_error=result.is_error,
             )
-            result = await self.hooks.run_after_tool_call(session, result)
-            session.add_message(
-                Message(
-                    role=Role.TOOL,
-                    content=result.output,
-                    tool_call_id=tc.id,
-                    name=tc.name,
-                )
+            yield await self._finalize_tool_result(session, tc, result)
+
+    async def _finalize_tool_result(
+        self, session: SessionState, tc: ToolCall, result: ToolResult
+    ) -> AgentEvent:
+        """Run after-tool hooks, record message & trace, and return the tool_end event."""
+        result = await self.hooks.run_after_tool_call(session, result)
+        session.add_message(
+            Message(
+                role=Role.TOOL,
+                content=result.output,
+                tool_call_id=tc.id,
+                name=tc.name,
             )
-            yield AgentEvent(
-                type="tool_end",
-                run_id=session.run_id,
-                step=session.turn_steps,
-                tool_call=tc,
-                tool_result=result,
-            )
+        )
+        self._trace_event(
+            session,
+            "tool_end",
+            {
+                "tool_call": tc.model_dump(mode="json"),
+                "tool_result": result.model_dump(mode="json"),
+            },
+        )
+        return AgentEvent(
+            type="tool_end",
+            run_id=session.run_id,
+            step=session.turn_steps,
+            tool_call=tc,
+            tool_result=result,
+        )
 
     async def _execute_single_tool(
         self, session: SessionState, tc: ToolCall
     ) -> AsyncIterator[AgentEvent]:
-        async for ev in self._execute_tool_batch(session, [tc]):
+        async for ev in self._execute_tool_batch(session, [tc], run_before_hook=False):
             yield ev
 
     def _check_budget(self, session: SessionState) -> None:
@@ -495,6 +550,20 @@ class AgentLoop:
         if session.total_cost_usd >= self.limits.max_cost_usd:
             raise BudgetExceededError(
                 f"Exceeded max_cost_usd limit (${self.limits.max_cost_usd:.4f})."
+            )
+        if (
+            self.limits.max_turn_tokens is not None
+            and session.turn_tokens >= self.limits.max_turn_tokens
+        ):
+            raise BudgetExceededError(
+                f"Exceeded max_turn_tokens limit ({self.limits.max_turn_tokens})."
+            )
+        if (
+            self.limits.max_turn_cost_usd is not None
+            and session.turn_cost_usd >= self.limits.max_turn_cost_usd
+        ):
+            raise BudgetExceededError(
+                f"Exceeded max_turn_cost_usd limit (${self.limits.max_turn_cost_usd:.4f})."
             )
 
     def _check_loop(self, session: SessionState, tc: ToolCall) -> None:

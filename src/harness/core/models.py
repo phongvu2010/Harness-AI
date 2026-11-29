@@ -98,11 +98,14 @@ class HarnessLimits(BaseModel):
     max_steps: int = 15
     max_tokens: int = 100_000
     max_cost_usd: float = 1.0
+    max_turn_tokens: int | None = None
+    max_turn_cost_usd: float | None = None
     timeout_seconds: float = 120.0
     turn_timeout_seconds: float = 300.0
     max_repeated_tool_calls: int = 3
     max_retries: int = 2
     retry_backoff_seconds: float = 0.5
+    max_repair_attempts: int = 2
 
 
 class AgentEvent(BaseModel):

@@ -39,7 +39,9 @@ class _OutSchema(BaseModel):
 
 
 def test_pricing_estimates_gemini_cost() -> None:
-    cost = estimate_cost_usd("gemini-2.5-flash", input_tokens=1_000_000, output_tokens=500_000)
+    cost = estimate_cost_usd(
+        "gemini-2.5-flash", input_tokens=1_000_000, output_tokens=500_000
+    )
     assert abs(cost - 0.45) < 1e-9
     assert estimate_cost_usd("unknown-model", 1000, 1000) == 0.0
 
@@ -82,7 +84,9 @@ def test_gemini_adapter_extracts_thinking_cost_and_schema(monkeypatch) -> None:
                 )
             )
         ],
-        usage_metadata=SimpleNamespace(prompt_token_count=1000, candidates_token_count=500),
+        usage_metadata=SimpleNamespace(
+            prompt_token_count=1000, candidates_token_count=500
+        ),
     )
     assert adapter._extract_thinking(fake_resp) == "reasoning..."
     assert adapter._extract_text(fake_resp) == '{"ok": true}'
@@ -162,9 +166,7 @@ async def test_structured_output_repair_cleans_intermediate_messages() -> None:
     )
     state = SessionState()
     agent = AgentLoop(provider=provider, tool_registry=ToolRegistry())
-    event = await agent.run(
-        user_input="check", state=state, response_schema=_OutSchema
-    )
+    event = await agent.run(user_input="check", state=state, response_schema=_OutSchema)
 
     assert event.type == "final_answer"
     assert [m.role for m in state.messages] == [Role.USER, Role.ASSISTANT]
@@ -221,7 +223,9 @@ async def test_json_file_memory_store_and_builder_wiring(tmp_path: Path) -> None
     assert found[0].id == "ep-1"
 
 
-async def test_read_skill_supports_subfiles_and_blocks_traversal(tmp_path: Path) -> None:
+async def test_read_skill_supports_subfiles_and_blocks_traversal(
+    tmp_path: Path,
+) -> None:
     skill_dir = tmp_path / "skills" / "sec-skill"
     refs_dir = skill_dir / "references"
     refs_dir.mkdir(parents=True)
@@ -395,3 +399,118 @@ async def test_agent_loop_does_not_retry_stream_after_partial_chunks() -> None:
     events = [ev async for ev in agent.stream("hello")]
     assert provider.calls == 1
     assert [ev.type for ev in events] == ["token_delta", "error"]
+
+
+def test_build_openai_kwargs_filters_adapter_options() -> None:
+    from harness.providers.openai import build_openai_kwargs
+
+    cfg = ModelConfig(
+        provider="openai",
+        model="qwen2.5-7b",
+        provider_options={
+            "base_url": "http://localhost:11434/v1",
+            "api_key": "local-secret",
+            "top_p": 0.9,
+            "seed": 42,
+        },
+    )
+    model_name, kwargs = build_openai_kwargs(
+        messages=[Message(role=Role.USER, content="hello")],
+        tools=None,
+        config=cfg,
+        default_model="gpt-4o-mini",
+    )
+    assert model_name == "qwen2.5-7b"
+    assert "base_url" not in kwargs
+    assert "api_key" not in kwargs
+    assert kwargs["top_p"] == 0.9
+    assert kwargs["seed"] == 42
+
+
+def test_offload_tool_output_sanitizes_tool_call_id(tmp_path: Path) -> None:
+    from harness.core.context import ContextManager
+
+    offload_dir = tmp_path / "offload"
+    cm = ContextManager(tool_output_max_chars=10, offload_dir=offload_dir)
+    out = cm.offload_tool_output("../../evil/call:1", "0123456789ABCDEF")
+    assert "truncated 6 chars" in out
+
+    files = list(offload_dir.iterdir())
+    assert len(files) == 1
+    assert files[0].resolve().is_relative_to(offload_dir.resolve())
+    assert files[0].read_text(encoding="utf-8") == "0123456789ABCDEF"
+
+
+async def test_structured_output_respects_max_repair_attempts_limit() -> None:
+    from pydantic import BaseModel
+
+    from harness.providers.mock import MockLLMProvider
+
+    class Out(BaseModel):
+        answer: int
+
+    calls = 0
+
+    def _handler(_msgs, _tools):
+        nonlocal calls
+        calls += 1
+        return ModelResponse(content="not-json")
+
+    provider = MockLLMProvider(handler=_handler)
+    agent = AgentLoop(
+        provider=provider,
+        tool_registry=ToolRegistry(),
+        limits=HarnessLimits(max_repair_attempts=0),
+    )
+    event = await agent.run("hi", response_schema=Out)
+    assert event.type == "error"
+    assert "after 0 retries" in event.content
+    assert calls == 1
+
+
+def test_builder_preserves_default_reflector_with_custom_hooks() -> None:
+    from harness.core.hooks import BaseHook, HookManager
+    from harness.memory.reflector import ReflectorHook
+
+    custom_hook = BaseHook()
+    builder = HarnessBuilder(config={"llm": {"provider": "mock"}})
+
+    agent_with_default = builder.build(hooks=HookManager([custom_hook]))
+    assert any(h is custom_hook for h in agent_with_default.hooks.hooks)
+    assert any(isinstance(h, ReflectorHook) for h in agent_with_default.hooks.hooks)
+
+    agent_without_default = builder.build(
+        hooks=HookManager([custom_hook]),
+        include_default_reflector=False,
+    )
+    assert agent_without_default.hooks.hooks == (custom_hook,)
+
+
+async def test_per_turn_token_budget_resets_across_turns() -> None:
+    from harness.core.models import TokenUsage
+    from harness.core.state import SessionState
+    from harness.providers.mock import MockLLMProvider
+
+    def _handler(_msgs, _tools):
+        return ModelResponse(
+            content="ok",
+            usage=TokenUsage(input_tokens=60, output_tokens=20, cost_usd=0.01),
+        )
+
+    agent = AgentLoop(
+        provider=MockLLMProvider(handler=_handler),
+        tool_registry=ToolRegistry(),
+        limits=HarnessLimits(max_tokens=10_000, max_turn_tokens=100),
+    )
+    state = SessionState()
+
+    ev1 = await agent.run("turn 1", state=state)
+    assert ev1.type == "final_answer"
+    assert state.turn_tokens == 80
+    assert state.total_tokens == 80
+
+    # New turn resets turn_tokens so it succeeds under max_turn_tokens=100
+    ev2 = await agent.run("turn 2", state=state)
+    assert ev2.type == "final_answer"
+    assert state.turn_tokens == 80
+    assert state.total_tokens == 160

@@ -22,8 +22,9 @@ class MockLLMProvider:
     def __init__(
         self,
         responses: list[ModelResponse] | None = None,
-        handler: Callable[[list[Message], list[ToolSpec] | None], ModelResponse]
-        | None = None,
+        handler: (
+            Callable[[list[Message], list[ToolSpec] | None], ModelResponse] | None
+        ) = None,
         stream_chunk_size: int = 8,
     ) -> None:
         self._queue: deque[ModelResponse] = deque(responses or [])

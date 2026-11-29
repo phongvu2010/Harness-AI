@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 from collections.abc import Callable
@@ -51,6 +52,34 @@ async def run_eval(
     return passed, len(cases)
 
 
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run Harness AI offline evaluations.")
+    parser.add_argument(
+        "--dataset",
+        default="evals/datasets/sample.jsonl",
+        help="Path to JSONL evaluation dataset.",
+    )
+    parser.add_argument(
+        "--config",
+        default="configs/default.yaml",
+        help="Path to Harness YAML config.",
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=4,
+        help="Maximum concurrent evaluation cases.",
+    )
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    passed, total = asyncio.run(run_eval())
+    args = _parse_args()
+    passed, total = asyncio.run(
+        run_eval(
+            dataset_path=args.dataset,
+            config_path=args.config,
+            max_concurrency=args.concurrency,
+        )
+    )
     raise SystemExit(0 if passed == total else 1)

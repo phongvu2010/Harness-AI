@@ -18,12 +18,22 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, RegisteredTool] = {}
 
-    def register(self, registered: RegisteredTool) -> None:
-        self._tools[registered.spec.name] = registered
+    def register(
+        self, registered: RegisteredTool, *, allow_overwrite: bool = False
+    ) -> None:
+        name = registered.spec.name
+        if not allow_overwrite and name in self._tools:
+            raise ValueError(
+                f"Tool '{name}' is already registered. "
+                "Pass allow_overwrite=True to replace it."
+            )
+        self._tools[name] = registered
 
-    def register_many(self, tools: list[RegisteredTool]) -> None:
+    def register_many(
+        self, tools: list[RegisteredTool], *, allow_overwrite: bool = False
+    ) -> None:
         for item in tools:
-            self.register(item)
+            self.register(item, allow_overwrite=allow_overwrite)
 
     def list_specs(self) -> list[ToolSpec]:
         return [t.spec for t in self._tools.values()]

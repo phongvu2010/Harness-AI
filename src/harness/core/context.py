@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from harness.core.exceptions import HarnessError
 from harness.core.models import Message, ModelConfig, Role
 from harness.core.state import SessionState
 from harness.memory.base import EpisodeRecord
@@ -46,9 +49,7 @@ class ContextManager:
             sections.append("## Project Rules\n" + "\n\n".join(self.rules))
 
         if self.skill_summaries:
-            lines = [
-                f"- `{name}`: {desc}" for name, desc in self.skill_summaries
-            ]
+            lines = [f"- `{name}`: {desc}" for name, desc in self.skill_summaries]
             sections.append(
                 "## Available Skills (call `read_skill` to load full instructions)\n"
                 + "\n".join(lines)
@@ -105,6 +106,7 @@ class ContextManager:
         state: SessionState,
         provider: LLMProvider,
         config: ModelConfig,
+        timeout_seconds: float | None = 60.0,
     ) -> bool:
         """Summarize older messages using the LLM when exceeding compaction_threshold_messages."""
         if len(state.messages) <= self.compaction_threshold_messages:
@@ -148,10 +150,18 @@ class ContextManager:
             ),
             Message(role=Role.USER, content=transcript),
         ]
-        summary_resp = await provider.generate(messages=summary_prompt, config=config)
-        state.record_usage(
-            summary_resp.usage.total_tokens, summary_resp.usage.cost_usd
-        )
+        coro = provider.generate(messages=summary_prompt, config=config)
+        try:
+            summary_resp = (
+                await asyncio.wait_for(coro, timeout=timeout_seconds)
+                if timeout_seconds is not None
+                else await coro
+            )
+        except TimeoutError as exc:
+            raise HarnessError(
+                f"Context compaction timed out after {timeout_seconds}s."
+            ) from exc
+        state.record_usage(summary_resp.usage.total_tokens, summary_resp.usage.cost_usd)
         summary_msg = Message(
             role=Role.USER,
             content=f"[Conversation summary]: {summary_resp.content}",
@@ -167,7 +177,14 @@ class ContextManager:
         note = f"\n...[truncated {len(output) - self.tool_output_max_chars} chars"
         if self.offload_dir is not None:
             self.offload_dir.mkdir(parents=True, exist_ok=True)
-            path = self.offload_dir / f"{tool_call_id}.txt"
+            offload_root = self.offload_dir.resolve()
+            safe_id = (
+                re.sub(r"[^A-Za-z0-9_.-]+", "_", tool_call_id).strip("._")
+                or "tool_output"
+            )
+            path = (offload_root / f"{safe_id}.txt").resolve()
+            if not path.is_relative_to(offload_root):
+                raise ValueError(f"Invalid tool_call_id for offload: {tool_call_id!r}")
             path.write_text(output, encoding="utf-8")
             note += f"; full output saved to {path}]"
         else:

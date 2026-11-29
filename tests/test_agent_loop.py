@@ -33,7 +33,9 @@ async def test_agent_loop_executes_tool_and_returns_final_answer() -> None:
     provider = MockLLMProvider(
         responses=[
             ModelResponse(
-                tool_calls=[ToolCall(id="tc-1", name="add", arguments={"a": 2, "b": 3})],
+                tool_calls=[
+                    ToolCall(id="tc-1", name="add", arguments={"a": 2, "b": 3})
+                ],
                 usage=TokenUsage(input_tokens=10, output_tokens=5),
             ),
             ModelResponse(
@@ -114,7 +116,9 @@ async def test_human_in_the_loop_pause_and_resume() -> None:
         responses=[
             ModelResponse(
                 tool_calls=[
-                    ToolCall(id="tc-del", name="delete_item", arguments={"item_id": "42"})
+                    ToolCall(
+                        id="tc-del", name="delete_item", arguments={"item_id": "42"}
+                    )
                 ]
             ),
             ModelResponse(content="Item 42 was deleted."),
@@ -461,7 +465,9 @@ async def test_human_in_the_loop_decline_pending() -> None:
         responses=[
             ModelResponse(
                 tool_calls=[
-                    ToolCall(id="tc-del", name="delete_item", arguments={"item_id": "42"})
+                    ToolCall(
+                        id="tc-del", name="delete_item", arguments={"item_id": "42"}
+                    )
                 ]
             ),
             ModelResponse(content="Okay, I cancelled the deletion."),
@@ -627,3 +633,149 @@ async def test_reflector_hook_ignores_text_only_apology_after_error() -> None:
     assert event.type == "final_answer"
     assert await memory.search_episodes("Run broken tool") == []
 
+
+async def test_reflector_hook_ignores_same_batch_parallel_success() -> None:
+    from harness.core.builder import HarnessBuilder
+    from harness.memory.in_memory import InMemoryStore
+
+    @tool(description="Always fails.")
+    def failing_tool() -> str:
+        raise RuntimeError("boom")
+
+    @tool(description="Always succeeds.")
+    def healthy_tool() -> str:
+        return "ok"
+
+    registry = ToolRegistry()
+    registry.register_many([failing_tool, healthy_tool])
+    memory = InMemoryStore()
+
+    provider = MockLLMProvider(
+        responses=[
+            ModelResponse(
+                tool_calls=[
+                    ToolCall(id="t1", name="failing_tool", arguments={}),
+                    ToolCall(id="t2", name="healthy_tool", arguments={}),
+                ]
+            ),
+            ModelResponse(content="healthy_tool succeeded, failing_tool failed."),
+        ]
+    )
+
+    agent = HarnessBuilder(
+        config={"llm": {"provider": "mock"}, "observability": {"enable_tracing": False}}
+    ).build(provider=provider, tool_registry=registry, memory=memory)
+
+    event = await agent.run(user_input="Run parallel tools")
+    assert event.type == "final_answer"
+    assert await memory.search_episodes("Run parallel tools") == []
+
+
+async def test_hitl_decline_runs_after_tool_hook_and_traces(tmp_path: object) -> None:
+    import json
+    from pathlib import Path
+
+    from harness.core.hooks import BaseHook, HookManager
+    from harness.core.models import ToolResult
+    from harness.observability.tracer import TraceLogger
+
+    seen_results: list[ToolResult] = []
+
+    class CaptureHook(BaseHook):
+        async def after_tool_call(
+            self, state: SessionState, tool_result: ToolResult
+        ) -> ToolResult:
+            seen_results.append(tool_result)
+            return tool_result
+
+    @tool(description="Dangerous tool.", requires_approval=True)
+    def wipe_data(target: str) -> str:
+        return f"wiped {target}"
+
+    registry = ToolRegistry()
+    registry.register(wipe_data)
+    trace_dir = Path(str(tmp_path)) / "traces"
+    tracer = TraceLogger(trace_dir)
+
+    provider = MockLLMProvider(
+        responses=[
+            ModelResponse(
+                tool_calls=[
+                    ToolCall(id="tc-del", name="wipe_data", arguments={"target": "db"})
+                ]
+            ),
+            ModelResponse(content="Understood, cancelled."),
+        ]
+    )
+    agent = AgentLoop(
+        provider=provider,
+        tool_registry=registry,
+        hooks=HookManager([CaptureHook()]),
+        tracer=tracer,
+    )
+
+    state = SessionState()
+    pause_ev = await agent.run(user_input="Wipe db", state=state)
+    assert pause_ev.type == "approval_required"
+
+    final_ev = await agent.run(state=state, approve_pending=False)
+    assert final_ev.type == "final_answer"
+    assert len(seen_results) == 1
+    assert seen_results[0].is_error is True
+    assert "declined" in seen_results[0].output
+
+    trace_file = trace_dir / f"{state.run_id}.jsonl"
+    events = [
+        json.loads(line)
+        for line in trace_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    tool_end_events = [e for e in events if e["event_type"] == "tool_end"]
+    assert len(tool_end_events) == 1
+    assert tool_end_events[0]["tool_result"]["is_error"] is True
+
+
+async def test_error_and_timeout_persist_session_state(tmp_path: object) -> None:
+    import asyncio
+    from pathlib import Path
+
+    from harness.memory.file_store import JSONFileMemoryStore
+
+    memory = JSONFileMemoryStore(Path(str(tmp_path)) / "mem")
+
+    class FailingProvider:
+        async def generate(self, **_kwargs: object) -> ModelResponse:
+            raise ValueError("unexpected failure")
+
+    agent_err = AgentLoop(
+        provider=FailingProvider(),  # type: ignore[arg-type]
+        tool_registry=ToolRegistry(),
+        memory=memory,
+    )
+    state_err = SessionState(session_id="err-session")
+    ev_err = await agent_err.run(user_input="Trigger error", state=state_err)
+    assert ev_err.type == "error"
+
+    loaded_err = await memory.load_state("err-session")
+    assert loaded_err is not None
+    assert loaded_err.messages[-1].content == "Trigger error"
+
+    class SlowProvider:
+        async def generate(self, **_kwargs: object) -> ModelResponse:
+            await asyncio.sleep(1.0)
+            return ModelResponse(content="late")
+
+    agent_to = AgentLoop(
+        provider=SlowProvider(),  # type: ignore[arg-type]
+        tool_registry=ToolRegistry(),
+        memory=memory,
+        limits=HarnessLimits(turn_timeout_seconds=0.05),
+    )
+    state_to = SessionState(session_id="timeout-session")
+    ev_to = await agent_to.run(user_input="Trigger timeout", state=state_to)
+    assert ev_to.type == "error"
+    assert "timed out" in ev_to.content
+
+    loaded_to = await memory.load_state("timeout-session")
+    assert loaded_to is not None
+    assert loaded_to.messages[-1].content == "Trigger timeout"

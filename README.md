@@ -28,3 +28,15 @@ Mục tiêu của bộ tài liệu này là làm bản thiết kế kỹ thuật
 | [04-antigravity-integration.md](docs/04-antigravity-integration.md) | Tích hợp trực tiếp `.agent/` (Rules, Skills Progressive Disclosure, MCP, Hooks) của Antigravity 2.0. |
 | [05-production-guardrails-and-evals.md](docs/05-production-guardrails-and-evals.md) | Circuit Breaker, Human-in-the-loop, Structured Output, Security, Trace/Replay và phạm vi **MVP v1**. |
 | [06-usage-guide.md](docs/06-usage-guide.md) | Hướng dẫn cài đặt, cấu hình YAML, viết `@tool`, chạy streaming/HITL/structured output, MCP, `.agent/` và Evals. |
+
+---
+
+## Chạy nhanh (Quickstart)
+
+```bash
+make install   # Cài đặt editable package và dev dependencies
+make test      # Chạy toàn bộ unit tests (pytest)
+make lint      # Kiểm tra code style (ruff)
+make eval      # Chạy offline evals
+make run       # Chạy CLI agent mẫu
+```

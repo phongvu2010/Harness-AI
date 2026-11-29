@@ -17,12 +17,19 @@ dependencies = [
 gemini = [
     "google-genai>=1.0.0",
 ]
+openai = [
+    "openai>=1.50.0",
+]
+litellm = [
+    "litellm>=1.50.0",
+]
 mcp = [
     "mcp>=1.0.0",
 ]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
+    "ruff>=0.8.0",
 ]
 
 [tool.hatch.build.targets.wheel]

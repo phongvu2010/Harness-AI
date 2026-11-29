@@ -26,9 +26,7 @@ class InMemoryStore:
             return  # Memory poisoning guard: ignore unverified lessons
         self._episodes.append(episode)
 
-    async def search_episodes(
-        self, query: str, limit: int = 3
-    ) -> list[EpisodeRecord]:
+    async def search_episodes(self, query: str, limit: int = 3) -> list[EpisodeRecord]:
         if not query.strip() or not self._episodes:
             return []
         query_terms = _tokenize(query)

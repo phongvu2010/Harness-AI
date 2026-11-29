@@ -20,6 +20,8 @@ class SessionState(BaseModel):
     turn_steps: int = 0
     total_tokens: int = 0
     total_cost_usd: float = 0.0
+    turn_tokens: int = 0
+    turn_cost_usd: float = 0.0
     paused: bool = False
     pending_tool_calls: list[ToolCall] = Field(default_factory=list)
     recent_tool_signatures: list[str] = Field(default_factory=list)
@@ -31,9 +33,13 @@ class SessionState(BaseModel):
     def record_usage(self, tokens: int, cost_usd: float) -> None:
         self.total_tokens += tokens
         self.total_cost_usd += cost_usd
+        self.turn_tokens += tokens
+        self.turn_cost_usd += cost_usd
 
     def start_new_turn(self) -> None:
         """Reset per-turn counters while preserving session history and cumulative usage."""
         self.run_id = uuid.uuid4().hex
         self.turn_steps = 0
+        self.turn_tokens = 0
+        self.turn_cost_usd = 0.0
         self.recent_tool_signatures.clear()

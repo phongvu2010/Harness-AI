@@ -25,9 +25,11 @@ cp .env.example .env
 # Điền GEMINI_API_KEY=... vào file .env nếu dùng provider "gemini"
 ```
 
+> **Lưu ý:** `src/app/main.py` và `evals/run_eval.py` đọc biến môi trường `HARNESS_CONFIG_PATH` (mặc định `configs/default.yaml`). Template không tự nạp file `.env` qua `python-dotenv`, nên bạn cần export biến vào shell trước khi chạy với provider thật.
+
 ### Bước 3: Kiểm tra hệ thống
 ```bash
-# 1. Chạy toàn bộ unit tests (50 tests)
+# 1. Chạy toàn bộ unit tests (65 tests)
 python3 -m pytest -v
 
 # 2. Kiểm tra lint
@@ -39,6 +41,8 @@ python3 -m app.main "Check status for billing-api"
 # 4. Chạy bộ đánh giá offline (Evals)
 python3 -m evals.run_eval
 ```
+
+> **Trên Windows PowerShell:** Dùng `.venv\Scripts\python.exe -m ...` (hoặc `python -m ...` sau khi kích hoạt `.venv`), và dùng dấu `;` thay cho `:` nếu cần đặt `$env:PYTHONPATH = "src;."`.
 
 ---
 

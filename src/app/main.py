@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 
 from app.tools import delete_record, get_project_status
@@ -17,7 +18,8 @@ async def main() -> None:
     registry = ToolRegistry()
     registry.register_many([get_project_status, delete_record])
 
-    agent = await HarnessBuilder.from_yaml("configs/default.yaml").abuild(
+    config_path = os.getenv("HARNESS_CONFIG_PATH", "configs/default.yaml")
+    agent = await HarnessBuilder.from_yaml(config_path).abuild(
         tool_registry=registry,
         base_system_prompt="You are a helpful AI assistant powered by Harness AI.",
     )

@@ -31,16 +31,16 @@ harness-ai/
 │   │   │   ├── state.py            # SessionState, Pause/Resume checkpoint
 │   │   │   ├── models.py           # Canonical Models (Message, ToolCall, Event...)
 │   │   │   ├── builder.py          # HarnessBuilder (lắp ghép từ config)
-│   │   │   └── exceptions.py       # BudgetExceeded, LoopDetected, ApprovalRequired...
+│   │   │   └── exceptions.py       # BudgetExceededError, LoopDetectedError, StructuredOutputError (ApprovalRequired là AgentEvent)
 │   │   ├── providers/              # LLM Adapters (Gemini, OpenAI, LiteLLM...)
 │   │   ├── tools/                  # @tool decorator, ToolRegistry, MCPBridge
 │   │   ├── memory/                 # ShortTerm & LongTerm Memory interfaces/stores
 │   │   ├── loaders/                # AgentsDirLoader (đọc .agent/ của Antigravity)
-│   │   ├── guardrails/             # Circuit Breaker, PII filter, Structured Output repair
+│   │   ├── guardrails/             # (mở rộng ở tầng dự án / v2; v1 đặt Circuit Breaker & Auto-repair trong core/agent.py)
 │   │   └── observability/          # Structured Logger, Trace JSONL (cho Replay)
 │   └── app/                        # [NGHIỆP VỤ DỰ ÁN] Thay đổi theo từng bài toán
 │       ├── tools/                  # Các @tool đặc thù của dự án
-│       ├── schemas/                # Pydantic schemas cho đầu ra nghiệp vụ
+│       ├── schemas/                # (mở rộng ở tầng dự án / v2: Pydantic schemas cho đầu ra nghiệp vụ)
 │       └── main.py                 # Entrypoint (CLI / API)
 ├── evals/                          # Khung đánh giá chất lượng AI
 │   ├── datasets/                   # Golden test cases (.jsonl)

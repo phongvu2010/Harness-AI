@@ -37,7 +37,7 @@ class LLMProvider(Protocol):
     ) -> AsyncIterator[AgentEvent]: ...
 ```
 
-- **Registry:** `ProviderRegistry` ánh xạ chuỗi `"gemini"`, `"openai"`, `"litellm"`, `"ollama"` sang Adapter tương ứng.
+- **Registry:** `ProviderRegistry` ánh xạ các built-in `"mock"`, `"gemini"`, `"openai"`, `"litellm"` sang Adapter tương ứng (Ollama / server OpenAI-compatible dùng qua `"openai"` kèm `provider_options.base_url` hoặc `"litellm"`).
 - **Pass-through Options:** Không ép chuẩn hóa các tính năng đặc thù của từng hãng nếu làm mất sức mạnh của model; cho phép truyền qua `config.provider_options`.
 
 ---
@@ -78,22 +78,32 @@ Cho phép cắm-rút các tính năng cắt ngang (cross-cutting concerns) mà k
 
 ```yaml
 llm:
-  provider: "gemini"
-  model: "gemini-2.5-pro"
+  provider: "mock"             # Đổi thành "gemini" / "openai" / "litellm" khi chạy thật
+  model: "gemini-2.5-flash"
   temperature: 0.2
+  max_tokens: 4096
   provider_options: {}
 
 limits:
   max_steps: 15
   max_tokens: 100000
+  max_cost_usd: 1.0
   timeout_seconds: 120
+  turn_timeout_seconds: 300
+  max_repeated_tool_calls: 3
 
 memory:
-  short_term: "in_memory"     # hoặc "redis"
-  long_term: "in_memory"      # hoặc "pgvector" / "qdrant"
-  compaction_threshold: 0.75  # Nén context khi đạt 75% ngưỡng
+  short_term_window: 20
+  compaction_threshold_messages: 30
+  tool_output_max_chars: 4000
+  offload_dir: "traces/offload"
+  # persist_dir: "data/memory" # Bỏ comment để lưu JSONFileMemoryStore ra đĩa
 
-agents_dir: ".agent"         # Tự động nạp rules, skills, mcp_config.json
+observability:
+  trace_dir: "traces"
+  enable_tracing: true
+
+agents_dir: ".agent"           # Tự động nạp rules, skills, mcp_config.json
 ```
 
-`HarnessBuilder.from_config("configs/default.yaml")` sẽ khởi tạo toàn bộ các Adapter, nạp `.agent/`, đăng ký `app/tools/`, gắn `Hooks` và trả về một `Agent` sẵn sàng chạy.
+`await HarnessBuilder.from_yaml("configs/default.yaml").abuild(...)` sẽ khởi tạo Provider, nạp `.agent/`, đăng ký `ToolRegistry` / `MCPBridge`, gắn `HookManager` và trả về một `AgentLoop` sẵn sàng chạy. Ở môi trường Production, có thể cắm các store như Redis, pgvector hoặc Qdrant qua protocol `MemoryStore` (`builder.abuild(memory=...)`).

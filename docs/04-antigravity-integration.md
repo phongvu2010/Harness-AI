@@ -15,6 +15,8 @@ Module `src/harness/loaders/agents_dir.py` (`AgentsDirLoader`) chịu trách nhi
 | `mcp_config.json` | **`MCPBridge` -> `ToolRegistry`** | Đọc trực tiếp JSON cấu hình `mcpServers` để kết nối các MCP server (`stdio` hoặc `SSE/HTTP`). |
 | `hooks.json` | **Lifecycle Middleware** | Gắn các script/command vào các sự kiện (`before_tool_call`, `after_tool_call`...) trong `AgentLoop`. |
 
+> **Phạm vi v1 hiện tại:** `AgentsDirLoader` nạp `.agent/rules/*.md` (`trigger: always_on`), `.agent/skills/<name>/SKILL.md` (Progressive Disclosure + tool `read_skill`) và `.agent/mcp_config.json`. Các cơ chế `trigger: model_decision`, file `AGENTS.md`/`GEMINI.md` ở root và `hooks.json` là các phần mở rộng tùy chọn cho giai đoạn sau.
+
 ---
 
 ## 2. Cơ chế Progressive Disclosure cho `SKILL.md`

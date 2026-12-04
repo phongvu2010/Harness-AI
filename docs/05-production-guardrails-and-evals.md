@@ -62,3 +62,5 @@ Mọi dự án sinh ra từ template đều có sẵn quy trình Eval-Driven:
 5. **Testing & Evals:**
    - `tests/` dùng `MockLLMProvider` test toàn bộ core loop, circuit breaker, pause/resume (không tốn API key).
    - `evals/` với 1 dataset mẫu + 1 runner chạy được ngay.
+
+> **Lưu ý mở rộng theo dự án:** Bộ lọc PII / Prompt Injection, công cụ Trace Replay CLI và chấm điểm `LLM-as-a-Judge` được chủ ý để làm phần mở rộng ở tầng dự án (viết qua `BaseHook` trong `src/app/` và các scorer bổ sung trong `evals/`) để giữ template v1 gọn nhẹ và độc lập nghiệp vụ.

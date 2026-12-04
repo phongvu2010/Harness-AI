@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -61,7 +62,7 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--config",
-        default="configs/default.yaml",
+        default=os.getenv("HARNESS_CONFIG_PATH", "configs/default.yaml"),
         help="Path to Harness YAML config.",
     )
     parser.add_argument(
